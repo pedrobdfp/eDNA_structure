@@ -10,6 +10,23 @@
 #' Permutes each posterior draw's community labels onto a common reference, and
 #' rebuilds every community-indexed quantity from the aligned draws.
 #'
+#' Alignment runs in two stages:
+#'
+#' 1. **Draw by draw.** A relabelling algorithm from the `label.switching`
+#'    package (Papastamoulis 2016) puts the draws on a common labelling.
+#' 2. **Chain by chain.** Each chain's labels are then matched, as a whole, to
+#'    a reference chain: the one-to-one matching of communities that maximises
+#'    the samples they share, solved exactly with the Hungarian algorithm
+#'    (Kuhn 1955). The reference is whichever chain makes the chains agree
+#'    best; ties go to the chain with the highest mean log posterior density.
+#'    Stage 1 algorithms can leave a whole chain mislabelled, typically when
+#'    it sits in a slightly different mode, and stage 2 catches exactly that.
+#'
+#' By default (`method = "auto"`) stage 1 is run with every algorithm listed
+#' under `method`, each followed by stage 2, and the alignment under which the
+#' chains agree best is kept. How each one scored is returned in
+#' `alignment$candidates`. To use one algorithm only, name it in `method`.
+#'
 #' @section Why any fit may need this:
 #' A mixture likelihood is invariant to permuting its components, so the labels
 #' carry no meaning and a sampler is free to renumber them at any point. Across
@@ -50,17 +67,28 @@
 #'
 #' @param fit An `edna_dmm_fit` from [eDNA_dmm()], with
 #'   any number of chains.
-#' @param method `"STEPHENS"` (default) minimises KL divergence against the mean
-#'   membership matrix, using the full membership probabilities.
-#'   `"ECR-pivot"` anchors ECR to the allocation of the highest-density draw.
-#'   `"ECR-iterative"` is faster but can settle into a local optimum in which
-#'   two reference labellings coexist, leaving draws aligned within groups and
-#'   mismatched between them; that looks exactly like residual non-convergence.
+#' @param method Stage 1 algorithm. `"auto"` (default) runs all of the
+#'   following and keeps the one under which the chains agree best (highest
+#'   `min_agreement`, then highest mean agreement). Naming one runs only that
+#'   one:
+#'   - `"STEPHENS"` minimises Kullback-Leibler divergence against the mean
+#'     membership matrix, using the full membership probabilities (Stephens
+#'     2000).
+#'   - `"ECR-pivot"` matches each draw's allocation to that of the
+#'     highest-density draw (Papastamoulis & Iliopoulos 2010).
+#'   - `"ECR-iterative-1"` is ECR with the pivot updated iteratively from the
+#'     allocations; `"ECR-iterative-2"` does the same using the membership
+#'     probabilities (Papastamoulis 2016). `"ECR-iterative"` is accepted as an
+#'     alias of `"ECR-iterative-1"`.
+#'
+#'   Stage 2 (chain matching) is applied whichever is used.
 #' @param verbose Print progress. Default `TRUE`.
 #'
 #' @return The fit, with `pi_mean`, the membership columns of `sample_info`,
 #'   `z_hat`, `assignment_certainty` and `beta_summary` recomputed from the
-#'   aligned draws, plus an `alignment` element carrying the `method`, the
+#'   aligned draws, plus an `alignment` element carrying `method` (the
+#'   algorithm used), `requested` (what was asked for), `candidates` (one row
+#'   per algorithm tried, with its chain agreement), `reference_chain`, the
 #'   `permutations`, `pct_permuted`, and `diagnostics` (Rhat and ESS for `pi`
 #'   and `beta` **after** alignment, computed with the chain structure intact).
 #'   With several chains it also carries `lp_rhat`, the permutation-invariant
@@ -68,28 +96,46 @@
 #'   share of samples assigned to the same community after alignment, and
 #'   `min_agreement`, its smallest off-diagonal entry.
 #'
+#' @references
+#' Stephens, M. (2000). Dealing with label switching in mixture models.
+#' *Journal of the Royal Statistical Society B*, 62(4), 795-809.
+#'
+#' Papastamoulis, P., & Iliopoulos, G. (2010). An artificial allocations based
+#' solution to the label switching problem in Bayesian analysis of mixtures of
+#' distributions. *Journal of Computational and Graphical Statistics*, 19(2),
+#' 313-331.
+#'
+#' Papastamoulis, P. (2016). label.switching: An R package for dealing with
+#' the label switching problem in MCMC outputs. *Journal of Statistical
+#' Software*, 69(1), 1-24.
+#'
+#' Kuhn, H. W. (1955). The Hungarian method for the assignment problem.
+#' *Naval Research Logistics Quarterly*, 2(1-2), 83-97.
+#'
 #' @seealso [eDNA_dmm()], which calls this automatically after fitting.
 #'
 #' @examples
 #' \dontrun{
-#' fit     <- eDNA_dmm(counts, covariates, K = 8)
-#' aligned <- dmm_align_labels(fit)
+#' fit <- eDNA_dmm(counts, covariates, K = 8)
 #'
-#' # Did this chain relabel itself mid-run?
-#' aligned$alignment$pct_permuted
+#' fit$alignment$method        # the algorithm that was kept
+#' fit$alignment$candidates    # how every algorithm scored
 #'
-#' # How much did it matter?
-#' max(abs(aligned$pi_mean - fit$pi_mean))
+#' # Use one algorithm instead of choosing automatically
+#' fit_st <- dmm_align_labels(fit, method = "STEPHENS")
+#' fit_st$alignment$min_agreement
 #' }
 #'
 #' @export
 dmm_align_labels <- function(
     fit,
-    method  = c("STEPHENS", "ECR-pivot", "ECR-iterative"),
+    method  = c("auto", "STEPHENS", "ECR-pivot", "ECR-iterative-1",
+                "ECR-iterative-2", "ECR-iterative"),
     verbose = TRUE
 ) {
   check_stan_fit_object(fit, "dmm_align_labels")
   method <- match.arg(method)
+  if (method == "ECR-iterative") method <- "ECR-iterative-1"
   if (!requireNamespace("label.switching", quietly = TRUE))
     rlang::abort(c("Package `label.switching` is required.",
                    i = 'install.packages("label.switching")'))
@@ -106,23 +152,70 @@ dmm_align_labels <- function(
   # Stan flattens matrix[N, K] column-major (n fastest), which R's own
   # column-major fill reproduces. Collapsing (iter, chain) puts chain slowest.
   cp <- array(cp_a, dim = c(n_iter, n_chain, N, K)); dim(cp) <- c(n_draws, N, K)
+  rm(cp_a)
   z  <- apply(cp, c(1, 2), which.max)
+  lp <- matrix(rstan::extract(fit$stan_fit, pars = "lp__", permuted = FALSE),
+               nrow = n_iter, ncol = n_chain)
+
+  algorithms <- list(
+    "STEPHENS"        = function() label.switching::stephens(cp)$permutations,
+    "ECR-pivot"       = function() label.switching::ecr(
+                          zpivot = z[which.max(as.vector(lp)), ], z = z, K = K)$permutations,
+    "ECR-iterative-1" = function() label.switching::ecr.iterative.1(z = z, K = K)$permutations,
+    "ECR-iterative-2" = function() label.switching::ecr.iterative.2(z = z, K = K, p = cp)$permutations)
+  to_run <- if (method == "auto") names(algorithms) else method
 
   if (verbose) message(sprintf("Aligning %d draws (%d chain%s) by %s...",
-                               n_draws, n_chain, if (n_chain > 1) "s" else "", method))
+                               n_draws, n_chain, if (n_chain > 1) "s" else "",
+                               paste(to_run, collapse = ", ")))
 
-  perms <- switch(
-    method,
-    "STEPHENS"  = label.switching::stephens(cp)$permutations,
-    "ECR-pivot" = {
-      lp <- rstan::extract(fit$stan_fit, pars = "lp__", permuted = FALSE)
-      label.switching::ecr(zpivot = z[which.max(as.vector(lp)), ],
-                           z = z, K = K)$permutations
-    },
-    "ECR-iterative" = label.switching::ecr.iterative.1(z = z, K = K)$permutations)
-  storage.mode(perms) <- "integer"
+  # Stage 1 then stage 2 for each algorithm, scored by chain agreement.
+  results <- list(); rows <- list()
+  for (nm in to_run) {
+    perm <- tryCatch({
+      utils::capture.output(res <- algorithms[[nm]]())   # silence their progress output
+      res
+    }, error = function(e) e)
+    if (inherits(perm, "error")) {
+      if (method != "auto")
+        rlang::abort(c(sprintf("Label alignment by %s failed.", nm), x = conditionMessage(perm)))
+      if (verbose) message(sprintf("  %-16s failed: %s", nm, conditionMessage(perm)))
+      rows[[nm]] <- data.frame(method = nm, min_agreement = NA_real_,
+                               mean_agreement = NA_real_, pct_permuted = NA_real_,
+                               note = conditionMessage(perm), stringsAsFactors = FALSE)
+      next
+    }
+    storage.mode(perm) <- "integer"
+    cm <- .match_chains_draws(cp, perm, n_iter, n_chain, lp)
+    results[[nm]] <- cm
+    off <- cm$agreement[lower.tri(cm$agreement)]
+    rows[[nm]] <- data.frame(
+      method         = nm,
+      min_agreement  = if (n_chain > 1) min(off) else NA_real_,
+      mean_agreement = if (n_chain > 1) mean(off) else NA_real_,
+      pct_permuted   = 100 * mean(apply(cm$permutations, 1,
+                                        function(p) !identical(p, seq_len(K)))),
+      note = "", stringsAsFactors = FALSE)
+    if (verbose && n_chain > 1)
+      message(sprintf("  %-16s chains agree on %.1f%%-%.1f%% of samples",
+                      nm, 100 * min(off), 100 * max(off)))
+  }
+  if (length(results) == 0) rlang::abort("Every label alignment algorithm failed.")
+  candidates <- do.call(rbind, rows); rownames(candidates) <- NULL
+
+  # Keep the algorithm under which the chains agree best; ties go to the
+  # earlier one in the list above.
+  ok <- candidates[candidates$method %in% names(results), , drop = FALSE]
+  chosen <- if (n_chain > 1)
+    ok$method[order(-ok$min_agreement, -ok$mean_agreement, match(ok$method, to_run))[1]]
+  else ok$method[1]
+  candidates$chosen <- candidates$method == chosen
+
+  perms <- results[[chosen]]$permutations
+  reference_chain <- results[[chosen]]$reference
+  rm(results)
   pct_permuted <- 100 * mean(apply(perms, 1, function(p) !identical(p, seq_len(K))))
-  if (verbose) message(sprintf("  %.1f%% of draws relabelled", pct_permuted))
+  if (verbose) message(sprintf("  kept %s; %.1f%% of draws relabelled", chosen, pct_permuted))
 
   pi_a <- rstan::extract(fit$stan_fit, pars = "pi", permuted = FALSE)
   S    <- ncol(fit$pi_mean)
@@ -227,13 +320,117 @@ dmm_align_labels <- function(
                       100 * max(chain_agreement[lower.tri(chain_agreement)])))
   }
 
-  fit$alignment <- list(method = method, permutations = perms,
+  fit$alignment <- list(method = chosen, requested = method,
+                        candidates = candidates, reference_chain = reference_chain,
+                        permutations = perms,
                         pct_permuted = pct_permuted, diagnostics = dg,
                         diagnostics_full = full, chains = n_chain,
                         lp_rhat = lp_rhat, chain_agreement = chain_agreement,
                         min_agreement = if (is.null(chain_agreement)) NA_real_
                                         else min(chain_agreement[lower.tri(chain_agreement)]))
   fit
+}
+
+
+# Stage 2: match whole chains to a reference chain.
+#
+# `G` is a list with one N x K membership matrix per chain, already on the
+# stage 1 labels. Each chain is relabelled by the one-to-one matching of its
+# communities to the reference chain's that maximises the samples they share
+# (the sum of matched entries of t(G_ref) %*% G_chain). Every chain is tried as
+# the reference and the one giving the highest minimum, then mean, pairwise
+# agreement of the most probable assignments is kept; remaining ties go to
+# the highest mean lp__.
+#
+# Returns `relabel`, a chains x K matrix whose row c gives, for each reference
+# label k, the label of chain c that becomes k (so chain c's memberships
+# become G[[c]][, relabel[c, ]]), the `reference` chain and the resulting
+# `agreement` matrix.
+#' @keywords internal
+.match_chains <- function(G, lp_mean = NULL) {
+  n_chain <- length(G); K <- ncol(G[[1]])
+  if (is.null(lp_mean)) lp_mean <- rep(0, n_chain)
+  agreement_of <- function(Gs) {
+    hard <- vapply(Gs, max.col, integer(nrow(Gs[[1]])), ties.method = "first")
+    a <- matrix(NA_real_, n_chain, n_chain,
+                dimnames = list(paste0("chain", seq_len(n_chain)),
+                                paste0("chain", seq_len(n_chain))))
+    for (i in seq_len(n_chain)) for (j in seq_len(n_chain))
+      a[i, j] <- mean(hard[, i] == hard[, j])
+    a
+  }
+  best <- NULL
+  for (r in seq_len(n_chain)) {
+    relabel <- t(vapply(G, function(g) .assign_max(crossprod(G[[r]], g)), integer(K)))
+    ag  <- agreement_of(lapply(seq_len(n_chain), function(c) G[[c]][, relabel[c, ], drop = FALSE]))
+    off <- ag[lower.tri(ag)]
+    score <- if (n_chain > 1) c(min(off), mean(off), lp_mean[r]) else c(1, 1, lp_mean[r])
+    if (is.null(best) || .lex_greater(score, best$score))
+      best <- list(relabel = relabel, reference = r, agreement = ag, score = score)
+  }
+  best$score <- NULL
+  best
+}
+
+.lex_greater <- function(a, b, tol = 1e-12) {
+  for (i in seq_along(a)) {
+    if (a[i] > b[i] + tol) return(TRUE)
+    if (a[i] < b[i] - tol) return(FALSE)
+  }
+  FALSE
+}
+
+# Stage 2 applied to draws: per-chain mean memberships under the stage 1
+# permutations, then each chain's permutations composed with its relabelling.
+# Draws are stacked chain by chain, as everywhere in this file.
+#' @keywords internal
+.match_chains_draws <- function(cp, perm, n_iter, n_chain, lp) {
+  N <- dim(cp)[2]; K <- dim(cp)[3]
+  G <- lapply(seq_len(n_chain), function(ch) {
+    A <- matrix(0, N, K)
+    for (i in (ch - 1L) * n_iter + seq_len(n_iter)) A <- A + cp[i, , perm[i, ]]
+    A / n_iter
+  })
+  cm <- .match_chains(G, colMeans(lp))
+  for (ch in seq_len(n_chain)) {
+    ix <- (ch - 1L) * n_iter + seq_len(n_iter)
+    # A draw aligned by p shows cp[, p]; relabelling that by q shows cp[, p[q]].
+    perm[ix, ] <- perm[ix, cm$relabel[ch, ], drop = FALSE]
+  }
+  list(permutations = perm, reference = cm$reference, agreement = cm$agreement)
+}
+
+# Maximum-weight one-to-one assignment of rows to columns of a square matrix,
+# by the Hungarian algorithm (Kuhn 1955), in its O(K^3) shortest augmenting
+# path form. Returns, for each row, its assigned column.
+#' @keywords internal
+.assign_max <- function(M) {
+  n <- nrow(M)
+  C <- max(M) - M                        # maximise M = minimise this cost
+  u <- numeric(n + 1); v <- numeric(n + 1)
+  p <- integer(n + 1); way <- integer(n + 1)   # position 1 is the dummy column 0
+  for (i in seq_len(n)) {
+    p[1] <- i; j0 <- 1L
+    minv <- rep(Inf, n + 1); used <- rep(FALSE, n + 1)
+    repeat {
+      used[j0] <- TRUE; i0 <- p[j0]; delta <- Inf; j1 <- NA_integer_
+      for (j in 2:(n + 1)) if (!used[j]) {
+        cur <- C[i0, j - 1] - u[i0 + 1] - v[j]
+        if (cur < minv[j]) { minv[j] <- cur; way[j] <- j0 }
+        if (minv[j] < delta) { delta <- minv[j]; j1 <- j }
+      }
+      for (j in seq_len(n + 1)) {
+        if (used[j]) { u[p[j] + 1] <- u[p[j] + 1] + delta; v[j] <- v[j] - delta }
+        else minv[j] <- minv[j] - delta
+      }
+      j0 <- j1
+      if (p[j0] == 0L) break
+    }
+    repeat { j1 <- way[j0]; p[j0] <- p[j1]; j0 <- j1; if (j0 == 1L) break }
+  }
+  out <- integer(n)
+  for (j in 2:(n + 1)) out[p[j]] <- j - 1L
+  out
 }
 
 

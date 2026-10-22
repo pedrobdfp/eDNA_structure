@@ -23,7 +23,10 @@ eDNA_dmm_beta_intervals(
 )
 }
 \arguments{
-\item{fit}{An \code{edna_dmm_fit} object from \code{\link[=eDNA_dmm]{eDNA_dmm()}}.}
+\item{fit}{An \code{edna_dmm_fit} object from \code{\link[=eDNA_dmm]{eDNA_dmm()}}, or an
+\code{edna_dmm_regression} from \code{\link[=eDNA_dmm_membership_regression]{eDNA_dmm_membership_regression()}}, which is
+drawn in the same style with each community in its colour in the full
+model (its coefficients are already centred, so \code{reference} is ignored).}
 
 \item{covariates_to_plot}{Character vector of covariate names to show, or
 \code{NULL} (default) for all of them.}

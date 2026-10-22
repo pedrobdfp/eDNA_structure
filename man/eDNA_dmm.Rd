@@ -11,7 +11,8 @@ eDNA_dmm(
   scale_covariates = TRUE,
   chains = 4,
   cores = NULL,
-  method = c("STEPHENS", "ECR-pivot", "ECR-iterative"),
+  method = c("auto", "STEPHENS", "ECR-pivot", "ECR-iterative-1", "ECR-iterative-2",
+    "ECR-iterative"),
   iter = 4000,
   warmup = 2000,
   adapt_delta = 0.95,
@@ -42,10 +43,10 @@ columns.}
 per chain, capped at the number of physical cores.}
 
 \item{method}{Label alignment algorithm, passed to \code{\link[=dmm_align_labels]{dmm_align_labels()}}.
-\code{"STEPHENS"} (default) minimises Kullback-Leibler divergence against the
-mean membership matrix. \code{"ECR-pivot"} anchors to the allocation of the
-highest-density draw. \code{"ECR-iterative"} is faster but can settle into a
-local optimum that mimics non-convergence, so prefer the first two.}
+\code{"auto"} (default) tries \code{"STEPHENS"}, \code{"ECR-pivot"}, \code{"ECR-iterative-1"}
+and \code{"ECR-iterative-2"} and keeps the one under which the chains agree
+best; naming one of them uses that one only. Either way, whole chains are
+then matched to a reference chain. See \code{\link[=dmm_align_labels]{dmm_align_labels()}}.}
 
 \item{iter}{Total iterations per chain. Default \code{4000}.}
 
@@ -164,9 +165,12 @@ components partway through a run. Estimates and cross-chain diagnostics
 computed in that state describe the labelling rather than the fit.
 
 \code{eDNA_dmm()} therefore aligns every posterior draw onto a common labelling
-with \code{\link[=dmm_align_labels]{dmm_align_labels()}} before computing anything, using the algorithm of
-Stephens (2000). Community compositions, membership probabilities and
-coefficients are all rebuilt from the aligned draws.
+with \code{\link[=dmm_align_labels]{dmm_align_labels()}} before computing anything. By default it tries
+several relabelling algorithms (Stephens 2000; Papastamoulis 2016), matches
+whole chains to a reference chain after each, and keeps the alignment under
+which the chains agree best; \code{method} picks one algorithm instead.
+Community compositions, membership probabilities and coefficients are all
+rebuilt from the aligned draws.
 
 Alignment repairs disagreement about names. It cannot repair disagreement
 about the partition. Two quantities that relabelling cannot affect are
@@ -195,6 +199,10 @@ eDNA_dmm_beta_intervals(fit)$plot
 \references{
 Stephens, M. (2000). Dealing with label switching in mixture models.
 \emph{Journal of the Royal Statistical Society B}, 62(4), 795-809.
+
+Papastamoulis, P. (2016). label.switching: An R package for dealing with
+the label switching problem in MCMC outputs. \emph{Journal of Statistical
+Software}, 69(1), 1-24.
 }
 \seealso{
 \code{\link[=eDNA_loo]{eDNA_loo()}} to compare models across \code{K},

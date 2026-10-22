@@ -193,7 +193,7 @@ fit <- eDNA_dmm(
   scale_covariates = TRUE,        # standardise covariates (strongly recommended)
   chains           = 4,           # MCMC chains; their labels are aligned automatically
   cores            = NULL,        # NULL = one core per chain, capped at physical cores
-  method           = "STEPHENS",  # label alignment algorithm
+  method           = "auto",      # label alignment: "auto" tries several, keeps the best
   iter             = 4000,        # total iterations per chain, including warmup
   warmup           = 2000,        # warmup iterations to discard
   adapt_delta      = 0.95,        # HMC target acceptance; raise to 0.99 if divergences
@@ -226,10 +226,28 @@ disagree about which community is called 1, 2 or 3. Estimates and convergence
 diagnostics computed in that state describe the labelling rather than the fit.
 
 `eDNA_dmm()` aligns every posterior draw onto a common labelling before
-computing anything, using the algorithm of Stephens (2000) from the
-**label.switching** package. Compositions, membership probabilities and
+computing anything, in two stages:
+
+1. **Draw by draw**, with a relabelling algorithm from the
+   **label.switching** package (Papastamoulis 2016).
+2. **Chain by chain**: each chain's labels are matched as a whole to a
+   reference chain, by the one-to-one matching of communities that maximises
+   the samples they share (solved exactly by the Hungarian algorithm). The
+   reference is whichever chain makes the chains agree best. Stage 1 can leave
+   an entire chain mislabelled when that chain sits in a slightly different
+   mode; stage 2 catches it.
+
+By default (`method = "auto"`) stage 1 is run with four algorithms (STEPHENS,
+ECR-pivot, ECR-iterative-1, ECR-iterative-2), each is followed by stage 2, and
+the alignment under which the chains agree best is kept. To use a single
+algorithm, name it in `method`. Compositions, membership probabilities and
 coefficients are all rebuilt from the aligned draws, so `summary()` reports
 convergence for the model rather than for its naming.
+
+```r
+fit$alignment$method       # the algorithm that was kept
+fit$alignment$candidates   # chain agreement under every algorithm tried
+```
 
 Alignment fixes disagreement about names. It cannot fix disagreement about the
 grouping itself, so two further numbers are reported that relabelling cannot
@@ -268,27 +286,41 @@ eDNA_dmm_beta_intervals(fit, reference = 3)   # contrasts against community 3
 ### `dmm_align_labels()`: Re-align labels yourself
 
 `eDNA_dmm()` calls this automatically; you should not normally need it. It
-exists for the cases where you do: re-aligning with a different `method` to
-sanity-check the default, or aligning a fit that was assembled by hand from a
-raw `stanfit` outside `eDNA_dmm()`.
+exists for the cases where you do: re-aligning with one specific algorithm,
+re-aligning a fit made with an older version of the package, or aligning a
+fit that was assembled by hand from a raw `stanfit` outside `eDNA_dmm()`.
 
 ```r
 aligned <- dmm_align_labels(
   fit,
-  method  = "STEPHENS",   # "STEPHENS" (default), "ECR-pivot", or "ECR-iterative"
+  method  = "auto",   # "auto" (default), "STEPHENS", "ECR-pivot",
+                      # "ECR-iterative-1" or "ECR-iterative-2"
   verbose = TRUE
 )
 
+aligned$alignment$method         # algorithm used (with "auto": the best one)
+aligned$alignment$candidates     # how each algorithm tried scored
 aligned$alignment$pct_permuted   # % of draws that were relabelled
 aligned$alignment$min_agreement  # smallest pairwise chain agreement, post-alignment
 ```
 
-`"STEPHENS"` minimises KL divergence against the mean membership matrix using
-full membership probabilities, and is the most reliable of the three.
-`"ECR-pivot"` anchors to the highest-density draw's allocation. `"ECR-iterative"`
-is faster but can settle into a local optimum where draws are aligned within
-groups but mismatched between them, symptoms that look exactly like residual
-non-convergence; prefer `"STEPHENS"` unless you have a specific reason not to.
+The algorithms (all from **label.switching**; whole-chain matching follows
+whichever is used):
+
+- `"STEPHENS"` minimises KL divergence against the mean membership matrix
+  using full membership probabilities (Stephens 2000).
+- `"ECR-pivot"` matches each draw's allocation to that of the highest-density
+  draw (Papastamoulis & Iliopoulos 2010).
+- `"ECR-iterative-1"` and `"ECR-iterative-2"` update that pivot iteratively,
+  from the allocations or the membership probabilities respectively
+  (Papastamoulis 2016). `"ECR-iterative"` is an alias of `"ECR-iterative-1"`.
+
+`"auto"` is the safest choice: on real data the best algorithm varies from
+fit to fit, and choosing by chain agreement keeps whichever puts the chains on
+the most consistent labelling. Used on its own, iterative ECR can settle into
+a local optimum where draws are aligned within groups but mismatched between
+them, which looks exactly like residual non-convergence; under `"auto"` such
+a result simply scores lower and is not kept.
 
 ---
 
@@ -471,6 +503,31 @@ given the chosen credibility level); a **hollow** point means it crosses zero.
 
 ---
 
+### `eDNA_dmm_membership_regression()`: New predictors for the fitted communities
+
+Once a model has assigned every sample to a community, the assignments can be
+regressed on predictors the mixture never saw: a Bayesian multinomial logistic
+regression (**brms**, `family = categorical()`) of each sample's most probable
+community. Useful when a predictor only applies to a subset of samples (e.g.
+surface conditions for surface samples), keeping the full model's communities
+rather than refitting on the subset, or as an alternative to estimating the
+covariate effects jointly with the communities. The coefficients are centred
+like `eDNA_dmm()`'s and plot in the same style and colours:
+
+```r
+reg <- eDNA_dmm_membership_regression(
+  fit, metadata = my_metadata, predictors = c("temperature", "upwelling"),
+  sample_id_col = "sample_id",
+  samples = surface_ids)            # optional subset
+
+reg$table                           # centred coefficients, 90% and 95% intervals
+eDNA_dmm_beta_intervals(reg)$plot   # same plot as for the model's own covariates
+```
+
+Requires **brms** (`install.packages("brms")`). See the tutorial vignette.
+
+---
+
 ### `dmm_beta_draws()`: Raw posterior draws of the beta coefficients
 
 What `eDNA_dmm_beta()` and `eDNA_dmm_beta_intervals()` call internally to get
@@ -510,7 +567,7 @@ loo_result <- eDNA_loo(
   K_range          = 2:5,        # integer vector of K values to evaluate
   scale_covariates = TRUE,
   chains           = 4,          # per K; their labels are aligned automatically, like eDNA_dmm()
-  method           = "STEPHENS", # label alignment algorithm
+  method           = "auto",     # label alignment algorithm, as in eDNA_dmm()
   iter             = 4000,
   warmup           = 2000,
   adapt_delta      = 0.95,

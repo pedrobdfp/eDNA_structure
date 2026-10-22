@@ -339,8 +339,12 @@ Mixture models have a fundamental ambiguity: "Community 1" in one chain might
 correspond to "Community 2" in another (label switching), which would make
 naive between-chain Rhat look terrible even when every chain has converged
 individually. `eDNA_dmm()` handles this for you: after sampling, it aligns
-every draw from every chain onto a common labelling (via the `label.switching`
-package's STEPHENS algorithm) before computing any diagnostic. You do not need
+every draw from every chain onto a common labelling before computing any
+diagnostic. It runs several algorithms from the `label.switching` package
+(STEPHENS and three ECR variants), matches whole chains to a reference chain
+after each, and keeps the alignment under which the chains agree best
+(`fit$alignment$candidates` shows how each scored; `method = "STEPHENS"` and
+so on uses one algorithm only). You do not need
 to work around label switching yourself, run four chains as usual, `print()`
 and `summary()` report Rhat/ESS computed *after* alignment.
 

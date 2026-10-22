@@ -6,7 +6,8 @@
 \usage{
 dmm_align_labels(
   fit,
-  method = c("STEPHENS", "ECR-pivot", "ECR-iterative"),
+  method = c("auto", "STEPHENS", "ECR-pivot", "ECR-iterative-1", "ECR-iterative-2",
+    "ECR-iterative"),
   verbose = TRUE
 )
 }
@@ -14,19 +15,32 @@ dmm_align_labels(
 \item{fit}{An \code{edna_dmm_fit} from \code{\link[=eDNA_dmm]{eDNA_dmm()}}, with
 any number of chains.}
 
-\item{method}{\code{"STEPHENS"} (default) minimises KL divergence against the mean
-membership matrix, using the full membership probabilities.
-\code{"ECR-pivot"} anchors ECR to the allocation of the highest-density draw.
-\code{"ECR-iterative"} is faster but can settle into a local optimum in which
-two reference labellings coexist, leaving draws aligned within groups and
-mismatched between them; that looks exactly like residual non-convergence.}
+\item{method}{Stage 1 algorithm. \code{"auto"} (default) runs all of the
+following and keeps the one under which the chains agree best (highest
+\code{min_agreement}, then highest mean agreement). Naming one runs only that
+one:
+\itemize{
+\item \code{"STEPHENS"} minimises Kullback-Leibler divergence against the mean
+membership matrix, using the full membership probabilities (Stephens
+2000).
+\item \code{"ECR-pivot"} matches each draw's allocation to that of the
+highest-density draw (Papastamoulis & Iliopoulos 2010).
+\item \code{"ECR-iterative-1"} is ECR with the pivot updated iteratively from the
+allocations; \code{"ECR-iterative-2"} does the same using the membership
+probabilities (Papastamoulis 2016). \code{"ECR-iterative"} is accepted as an
+alias of \code{"ECR-iterative-1"}.
+}
+
+Stage 2 (chain matching) is applied whichever is used.}
 
 \item{verbose}{Print progress. Default \code{TRUE}.}
 }
 \value{
 The fit, with \code{pi_mean}, the membership columns of \code{sample_info},
 \code{z_hat}, \code{assignment_certainty} and \code{beta_summary} recomputed from the
-aligned draws, plus an \code{alignment} element carrying the \code{method}, the
+aligned draws, plus an \code{alignment} element carrying \code{method} (the
+algorithm used), \code{requested} (what was asked for), \code{candidates} (one row
+per algorithm tried, with its chain agreement), \code{reference_chain}, the
 \code{permutations}, \code{pct_permuted}, and \code{diagnostics} (Rhat and ESS for \code{pi}
 and \code{beta} \strong{after} alignment, computed with the chain structure intact).
 With several chains it also carries \code{lp_rhat}, the permutation-invariant
@@ -37,6 +51,24 @@ share of samples assigned to the same community after alignment, and
 \description{
 Permutes each posterior draw's community labels onto a common reference, and
 rebuilds every community-indexed quantity from the aligned draws.
+
+Alignment runs in two stages:
+\enumerate{
+\item \strong{Draw by draw.} A relabelling algorithm from the \code{label.switching}
+package (Papastamoulis 2016) puts the draws on a common labelling.
+\item \strong{Chain by chain.} Each chain's labels are then matched, as a whole, to
+a reference chain: the one-to-one matching of communities that maximises
+the samples they share, solved exactly with the Hungarian algorithm
+(Kuhn 1955). The reference is whichever chain makes the chains agree
+best; ties go to the chain with the highest mean log posterior density.
+Stage 1 algorithms can leave a whole chain mislabelled, typically when
+it sits in a slightly different mode, and stage 2 catches exactly that.
+}
+
+By default (\code{method = "auto"}) stage 1 is run with every algorithm listed
+under \code{method}, each followed by stage 2, and the alignment under which the
+chains agree best is kept. How each one scored is returned in
+\code{alignment$candidates}. To use one algorithm only, name it in \code{method}.
 }
 \section{Why any fit may need this}{
 
@@ -83,16 +115,32 @@ a range of K (e.g. \code{\link[=eDNA_loo]{eDNA_loo()}}) rather than assuming the
 
 \examples{
 \dontrun{
-fit     <- eDNA_dmm(counts, covariates, K = 8)
-aligned <- dmm_align_labels(fit)
+fit <- eDNA_dmm(counts, covariates, K = 8)
 
-# Did this chain relabel itself mid-run?
-aligned$alignment$pct_permuted
+fit$alignment$method        # the algorithm that was kept
+fit$alignment$candidates    # how every algorithm scored
 
-# How much did it matter?
-max(abs(aligned$pi_mean - fit$pi_mean))
+# Use one algorithm instead of choosing automatically
+fit_st <- dmm_align_labels(fit, method = "STEPHENS")
+fit_st$alignment$min_agreement
 }
 
+}
+\references{
+Stephens, M. (2000). Dealing with label switching in mixture models.
+\emph{Journal of the Royal Statistical Society B}, 62(4), 795-809.
+
+Papastamoulis, P., & Iliopoulos, G. (2010). An artificial allocations based
+solution to the label switching problem in Bayesian analysis of mixtures of
+distributions. \emph{Journal of Computational and Graphical Statistics}, 19(2),
+313-331.
+
+Papastamoulis, P. (2016). label.switching: An R package for dealing with
+the label switching problem in MCMC outputs. \emph{Journal of Statistical
+Software}, 69(1), 1-24.
+
+Kuhn, H. W. (1955). The Hungarian method for the assignment problem.
+\emph{Naval Research Logistics Quarterly}, 2(1-2), 83-97.
 }
 \seealso{
 \code{\link[=eDNA_dmm]{eDNA_dmm()}}, which calls this automatically after fitting.

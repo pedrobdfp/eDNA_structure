@@ -633,14 +633,14 @@ boundaries) or label switching (communities are recovered but numbered
 differently from the true labels, a permutation, not an error).
 
 `eDNA_dmm()` already ran `dmm_align_labels()` for you before `fit` was ever
-returned, so cross-chain label switching should
-already be resolved, mixed bars here are more likely genuine ambiguity. The
-one residual case alignment cannot always catch on its own is a single chain
-relabelling *mid-run* (rare, but see `?dmm_align_labels`'s *Why any fit may
-need this* section for when it happens): check `fit$alignment$pct_permuted`
-to see how much relabelling was needed in the first place, and if the
-structure plot still looks wrong where the diagnostics look clean, try
-re-aligning with a different algorithm:
+returned: it tried several relabelling algorithms, matched whole chains to a
+reference chain, and kept the alignment under which the chains agree best. So
+cross-chain label switching should already be resolved, and mixed bars here
+are more likely genuine ambiguity. Bars split in clean fractions across many
+samples (3/4-1/4, 1/2-1/2 with four chains) mean one or more chains found a
+different partition; `fit$alignment$chain_agreement` shows which.
+`fit$alignment$candidates` shows how each algorithm scored, and you can force
+one of them:
 
 ```{r struct_realign, eval=FALSE}
 fit_ecr <- dmm_align_labels(fit, method = "ECR-pivot")
@@ -1161,6 +1161,67 @@ eDNA_dmm_beta(fit, beta_prior_sd = 2.5)$plot
 ```{r beta_save}
 ggsave("beta_plot.png", beta_result$plot, width = 9, height = 5, dpi = 300)
 ```
+
+---
+
+# Going further: regressing the assignments on new predictors
+
+> **Once you have posterior community assignments, you can model them like
+> any other response.** A multinomial logistic regression of each sample's
+> community on predictors that were *not* in the mixture model asks whether
+> those predictors explain which community a sample belongs to, and it keeps
+> the communities exactly as the full model defined them.
+> `eDNA_dmm_membership_regression()` does this in one call (through **brms**),
+> and its coefficients plot with `eDNA_dmm_beta_intervals()` in the same style
+> and colours as the model's own.
+
+Two situations make this the better tool:
+
+- **A predictor that only applies to a subset of the samples.** Surface
+  temperature or upwelling, say, describe the surface layer, not the water at
+  500 m. Refitting the mixture on the surface samples alone would give a new
+  set of communities that need not match the ones of the full model. Regressing
+  the full model's assignments for the surface samples keeps the same
+  communities, numbers and colours throughout.
+- **An alternative to the covariate formulation of `eDNA_dmm()`.** There, the
+  covariate coefficients are estimated jointly with the communities. Here the
+  communities are fixed first and the predictors tested afterwards, which some
+  analyses prefer, and which lets you add or swap predictors without refitting
+  the mixture.
+
+As an example, suppose temperature was also recorded, but we only want to ask
+about it for the shallower samples:
+
+```{r membership_regression, eval = FALSE}
+# A predictor the mixture never saw: temperature, falling with depth
+set.seed(1)
+sim$metadata$Temperature <- 18 - 0.12 * sim$metadata$Depth + rnorm(nrow(sim$metadata), 0, 1)
+
+shallow <- sim$metadata$sample_id[sim$metadata$Depth < median(sim$metadata$Depth)]
+
+reg <- eDNA_dmm_membership_regression(
+  fit,
+  metadata      = sim$metadata,
+  predictors    = c("Temperature", "Distance_shore"),
+  sample_id_col = "sample_id",
+  samples       = shallow,     # optional: model a subset only
+  min_samples   = 5)           # communities with fewer samples are dropped
+
+reg                            # samples, communities, convergence
+reg$table                      # centred coefficients with 90% and 95% intervals
+
+# Same plot, same colours as eDNA_dmm_beta_intervals(fit)
+eDNA_dmm_beta_intervals(reg, facet_scales = "fixed")$plot
+```
+
+The response is each sample's most probable community (`fit$sample_info$z_hat`),
+so the uncertainty of the assignments themselves is not carried into the
+regression: check `fit$sample_info$assignment_certainty` for the samples you
+use. Communities with only a handful of samples in the subset are dropped
+(`min_samples`), because a category with three members cannot be estimated.
+The fitted **brms** model is in `reg$brmsfit` for anything else, e.g.
+`brms::conditional_effects(reg$brmsfit, categorical = TRUE)` for predicted
+membership curves.
 
 ---
 

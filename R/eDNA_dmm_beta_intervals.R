@@ -31,7 +31,10 @@
 #' whatever the coefficient is measured against (the average community, or the
 #' chosen `reference`); entirely below zero means less likely.
 #'
-#' @param fit An `edna_dmm_fit` object from [eDNA_dmm()].
+#' @param fit An `edna_dmm_fit` object from [eDNA_dmm()], or an
+#'   `edna_dmm_regression` from [eDNA_dmm_membership_regression()], which is
+#'   drawn in the same style with each community in its colour in the full
+#'   model (its coefficients are already centred, so `reference` is ignored).
 #' @param covariates_to_plot Character vector of covariate names to show, or
 #'   `NULL` (default) for all of them.
 #' @param show_intercept Logical. Include the intercept coefficients.
@@ -103,10 +106,14 @@ eDNA_dmm_beta_intervals <- function(
     title              = NULL,
     subtitle           = NULL
 ) {
-  check_stan_fit_object(fit, "eDNA_dmm_beta_intervals")
+  is_regression <- inherits(fit, "edna_dmm_regression")
+  if (!is_regression) check_stan_fit_object(fit, "eDNA_dmm_beta_intervals")
   point_est <- match.arg(point_est)
 
-  K <- fit$K
+  # A membership regression models a subset of the full model's communities;
+  # they keep their names (and, by default, their colours) from the full model.
+  comm_names <- if (is_regression) fit$communities else paste0("Community ", seq_len(fit$K))
+  K <- length(comm_names)
   if (K < 2)
     rlang::abort("Coefficient plots require K >= 2 (at least one non-reference community).")
   if (length(fit$covariate_names) == 0)
@@ -156,13 +163,17 @@ eDNA_dmm_beta_intervals <- function(
   # community's contrasts against all the others - a function of identified
   # contrasts only, depending on no choice of reference. Every community is
   # therefore estimated and none is dropped from the figure.
-  centred <- identical(reference, "none")
+  centred <- is_regression || identical(reference, "none")
   ref_use <- if (centred) NULL
              else if (!is.null(reference)) reference else fit$beta_reference
-  d <- dmm_beta_draws(fit)
-  if (!is.null(fit$community_order))
-    d <- d[, fit$community_order, , drop = FALSE]
-  if (centred) {
+  if (is_regression) {
+    d <- fit$draws                         # already centred across communities
+  } else {
+    d <- dmm_beta_draws(fit)
+    if (!is.null(fit$community_order))
+      d <- d[, fit$community_order, , drop = FALSE]
+  }
+  if (centred && !is_regression) {
     for (j in seq_len(dim(d)[3])) d[, , j] <- d[, , j] - rowMeans(d[, , j])
   } else if (!is.null(ref_use)) {
     r <- d[, ref_use, , drop = FALSE]
@@ -179,7 +190,7 @@ eDNA_dmm_beta_intervals <- function(
       qi <- stats::quantile(draws, q_inner, names = FALSE)
       qo <- stats::quantile(draws, q_outer, names = FALSE)
       rows[[length(rows) + 1L]] <- data.frame(
-        community     = paste0("Community ", comm_i),
+        community     = comm_names[comm_i],
         covariate     = cov_name,
         estimate      = if (point_est == "median") stats::median(draws) else mean(draws),
         inner_lo      = qi[1], inner_hi = qi[2],
@@ -192,14 +203,21 @@ eDNA_dmm_beta_intervals <- function(
   tbl <- do.call(rbind, rows)
 
   # Communities run top to bottom in order; covariates keep model order.
-  comm_levels    <- setdiff(paste0("Community ", seq_len(K)),
+  comm_levels    <- setdiff(comm_names,
                             if (is.na(ref_idx)) character(0)
-                            else paste0("Community ", ref_idx))
+                            else comm_names[ref_idx])
   tbl$community  <- factor(tbl$community, levels = rev(comm_levels))
   tbl$covariate  <- factor(tbl$covariate, levels = keep)
 
   # -- Colors ------------------------------------------------------------------
-  if (is.null(community_colors)) community_colors <- make_community_colors(K)
+  if (is.null(community_colors)) {
+    community_colors <- if (is_regression) {
+      stats::setNames(make_community_colors(fit$K_parent),
+                      paste0("Community ", seq_len(fit$K_parent)))
+    } else {
+      stats::setNames(make_community_colors(K), comm_names)
+    }
+  }
   pal <- if (isTRUE(color_by_community)) {
     community_colors[comm_levels]
   } else {
