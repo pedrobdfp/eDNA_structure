@@ -61,8 +61,8 @@
 #'   roughly one colour family per column. Default `7`.
 #' @param bar_width Width of each bar, in units of one x slot. Default `0.9`,
 #' @param panel_spacing Numeric. Horizontal gap between facet panels, in
-#'   lines. Default `0.3`. Increase it when panels hold few bars, where the
-#'   default reads as narrower than the gaps between the bars themselves.
+#'   lines. Default `1.5`. Wide enough that the gaps between facets (e.g. years)
+#'   read clearly as larger than the gaps between individual bars.
 #'   which leaves a thin white gutter so individual samples stay countable.
 #'   Use `1` for a gapless STRUCTURE-style block.
 #' @param ylab Shared y-axis label drawn once beside the panel stack, used only
@@ -118,7 +118,7 @@ plot_true_compositions <- function(
     legend_rel_width   = 0.2,
     n_hues             = 7,
     bar_width          = 0.9,
-    panel_spacing      = 0.3,
+    panel_spacing      = 1.5,
     ylab               = "Proportion",
     strip_text_size    = NULL,
     row_label_size     = NULL,

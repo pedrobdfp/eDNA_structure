@@ -40,8 +40,8 @@
 #' @param legend_key_size Size (cm) of each legend color swatch. Default `0.4`.
 #' @param bar_width Width of each bar, in units of one x slot. Default `0.9`,
 #' @param panel_spacing Numeric. Horizontal gap between facet panels, in
-#'   lines. Default `0.3`. Increase it when panels hold few bars, where the
-#'   default reads as narrower than the gaps between the bars themselves.
+#'   lines. Default `1.5`. Wide enough that the gaps between facets (e.g. years)
+#'   read clearly as larger than the gaps between individual bars.
 #'   which leaves a thin white gutter so individual samples stay countable
 #'   and matches [plot_true_compositions()]. Use `1` for a gapless block.
 #' @param legend_rel_height Height of a top or bottom legend, as a fraction of
@@ -106,7 +106,7 @@ eDNA_dmm_structure <- function(
     legend_rel_height   = 0.1,
     legend_rel_width    = 0.2,
     bar_width           = 0.9,
-    panel_spacing       = 0.3,
+    panel_spacing       = 1.5,
     strip_text_size     = NULL,
     row_label_size      = NULL,
     ylab                = "Membership probability",
